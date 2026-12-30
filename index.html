@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XV-82 Scientific Calculator</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#eef7f1;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:8px}
+.calc{width:100%;max-width:380px;background:#12301f;border-radius:22px;padding:14px}
+h1{color:#00e676;font-size:14px;margin-bottom:8px}
+.screen{background:#cfe3d0;border-radius:10px;padding:8px 10px;font-family:monospace;color:#0e1f17;margin-bottom:12px}
+#status{font-size:11px;height:14px}
+#expr{font-size:17px;height:24px;overflow-x:auto;white-space:nowrap}
+#out{font-size:28px;text-align:right;height:36px;overflow-x:auto;white-space:nowrap}
+#keys{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+button{border:0;border-radius:9px;height:44px;font-size:15px;font-weight:700;background:#2d4d3b;color:#fff;position:relative;cursor:pointer}
+button small{position:absolute;top:1px;left:0;right:0;font-size:9px;color:#ffd54f}
+button:active{transform:scale(.95)}
+.num{background:#f3fcf6;color:#0e1f17;font-size:19px}
+.del{background:#ff8a65;color:#0e1f17}
+.eq{background:#00e676;color:#0e1f17}
+.shift{background:#ffd54f;color:#0e1f17}
+</style>
+</head>
+<body>
+<main class="calc">
+  <h1>XV-82 SCIENTIFIC</h1>
+  <div class="screen">
+    <div id="status"></div>
+    <div id="expr"></div>
+    <div id="out">0</div>
+  </div>
+  <div id="keys"></div>
+</main>
+<script>
+// Each key: [label, what it types or does, SHIFT label, SHIFT value, style]
+const KEYS = [
+  ['SHIFT','shift','','','shift'], ['DRG','mode'], ['◀','left'], ['▶','right'], ['▲','history'],
+  ['x⁻¹','⁻¹','x!','!'], ['nCr','C','nPr','P'], ['x²','²','x³','³'], ['^','^','ˣ√','ˣ√'], ['√','√(','∛','∛('],
+  ['log','log(','10ˣ','10^('], ['ln','ln(','eˣ','e^('], ['(-)','-'], ['%','%'], ['EXP','E','π','π'],
+  ['sin','sin(','sin⁻¹','asin('], ['cos','cos(','cos⁻¹','acos('], ['tan','tan(','tan⁻¹','atan('], ['(','('], [')',')'],
+  ['RCL','M','STO','sto'], ['M+','m+','M−','m-'], ['π','π','e','e'], ['Ans','Ans'], ['a/b','/','','' ],
+  ['7','7','','','num'], ['8','8','','','num'], ['9','9','','','num'], ['DEL','del','','','del'], ['AC','ac','','','del'],
+  ['4','4','','','num'], ['5','5','','','num'], ['6','6','','','num'], ['×','×'], ['÷','÷'],
+  ['1','1','','','num'], ['2','2','','','num'], ['3','3','','','num'], ['+','+'], ['−','-'],
+  ['0','0','','','num'], ['.','.','Ran#','ran','num'], ['=','=','','','eq']
+];
+const FUNCS = ['asin(','acos(','atan(','sin(','cos(','tan(','log(','ln(','√(','∛(','10^(','e^('];
+const WORDS = FUNCS.concat(['Ans','ˣ√','⁻¹']);
+const MODES = ['DEG','RAD','GRA'];
+let tokens = [], cursor = 0, shift = false, mode = 0, ans = 0, memory = 0, done = false;
+let history = [], back = 0;
+const $ = id => document.getElementById(id);
+
+// ----- maths (no eval) -----
+function factorial(n) {
+  if (n < 0 || n > 170 || !Number.isInteger(n)) throw Error();
+  let r = 1;
+  for (let i = 2; i <= n; i++) r *= i;
+  return r;
+}
+const toRad = x => mode === 0 ? x * Math.PI / 180 : mode === 2 ? x * Math.PI / 200 : x;
+const fromRad = x => mode === 0 ? x * 180 / Math.PI : mode === 2 ? x * 200 / Math.PI : x;
+const tidy = x => Math.abs(x) < 1e-12 ? 0 : x;
+function apply(f, x) {
+  if (f === 'sin(') return tidy(Math.sin(toRad(x)));
+  if (f === 'cos(') return tidy(Math.cos(toRad(x)));
+  if (f === 'tan(') {
+    if (Math.abs(Math.cos(toRad(x))) < 1e-12) throw Error();
+    return tidy(Math.tan(toRad(x)));
+  }
+  if (f === 'asin(') return fromRad(Math.asin(x));
+  if (f === 'acos(') return fromRad(Math.acos(x));
+  if (f === 'atan(') return fromRad(Math.atan(x));
+  return { 'log(': Math.log10, 'ln(': Math.log, '√(': Math.sqrt, '∛(': Math.cbrt,
+    '10^(': v => 10 ** v, 'e^(': Math.exp }[f](x);
+}
+
+function evaluate(list) {
+  // Join digits into numbers first.
+  const t = [];
+  for (let i = 0; i < list.length; i++) {
+    if (/[0-9.]/.test(list[i])) {
+      let n = list[i];
+      while (/[0-9.]/.test(list[i + 1])) n += list[++i];
+      if (list[i + 1] === 'E') {
+        n += 'e'; i++;
+        if (list[i + 1] === '-' || list[i + 1] === '+') n += list[++i];
+        while (/[0-9]/.test(list[i + 1])) n += list[++i];
+      }
+      const v = Number(n);
+      if (Number.isNaN(v)) throw Error('syntax');
+      t.push(v);
+    } else t.push(list[i]);
+  }
+  let p = 0;
+  const startsValue = x => typeof x === 'number' || x === '(' || FUNCS.includes(x) || ['π','e','Ans','M'].includes(x);
+  function sum() {
+    let v = product();
+    while (t[p] === '+' || t[p] === '-') v = t[p++] === '+' ? v + product() : v - product();
+    return v;
+  }
+  function product() {
+    let v = signed();
+    for (;;) {
+      if (t[p] === '×') { p++; v *= signed(); }
+      else if (t[p] === '÷' || t[p] === '/') { p++; const d = signed(); if (d === 0) throw Error(); v /= d; }
+      else if (startsValue(t[p])) v *= signed(); // 2π, 3(4)
+      else return v;
+    }
+  }
+  function signed() {
+    if (t[p] === '-') { p++; return -signed(); }
+    if (t[p] === '+') { p++; return signed(); }
+    let v = power();
+    while (t[p] === 'C' || t[p] === 'P') {
+      const op = t[p++], r = power();
+      if (r > v) throw Error();
+      v = factorial(v) / factorial(v - r) / (op === 'C' ? factorial(r) : 1);
+    }
+    return v;
+  }
+  function power() {
+    let v = postfix();
+    if (t[p] === '^') { p++; v = v ** signed(); }
+    else if (t[p] === 'ˣ√') {
+      p++; const x = signed();
+      v = x < 0 && v % 2 !== 0 ? -((-x) ** (1 / v)) : x ** (1 / v);
+    }
+    return v;
+  }
+  function postfix() {
+    let v = value();
+    for (;;) {
+      if (t[p] === '²') v = v * v;
+      else if (t[p] === '³') v = v * v * v;
+      else if (t[p] === '⁻¹') { if (v === 0) throw Error(); v = 1 / v; }
+      else if (t[p] === '!') v = factorial(v);
+      else if (t[p] === '%') v /= 100;
+      else return v;
+      p++;
+    }
+  }
+  function value() {
+    const x = t[p++];
+    if (typeof x === 'number') return x;
+    if (x === 'π') return Math.PI;
+    if (x === 'e') return Math.E;
+    if (x === 'Ans') return ans;
+    if (x === 'M') return memory;
+    if (x === '(' || FUNCS.includes(x)) {
+      const v = sum();
+      if (t[p] === ')') p++;              // the last brackets may be left open
+      else if (p < t.length) throw Error('syntax');
+      return x === '(' ? v : apply(x, v);
+    }
+    throw Error('syntax');
+  }
+  const result = sum();
+  if (p < t.length) throw Error('syntax');
+  if (!Number.isFinite(result)) throw Error();
+  return result;
+}
+
+function format(x) {
+  const s = Number(x.toPrecision(10));
+  return s !== 0 && (Math.abs(s) >= 1e10 || Math.abs(s) < 1e-9) ? s.toExponential() : String(s);
+}
+
+// ----- screen and keys -----
+function draw() {
+  $('status').textContent = (shift ? 'SHIFT  ' : '') + MODES[mode] + (memory !== 0 ? '  M' : '');
+  $('expr').textContent = tokens.slice(0, cursor).join('') + (done ? '' : '▏') + tokens.slice(cursor).join('');
+}
+
+function calculate() {
+  if (!tokens.length) return false;
+  try {
+    ans = evaluate(tokens);
+    $('out').textContent = format(ans);
+    history.push(tokens.slice());
+    back = 0;
+    done = true;
+    return true;
+  } catch (e) {
+    $('out').textContent = e.message === 'syntax' ? 'Syntax ERROR' : 'Math ERROR';
+    return false;
+  }
+}
+
+function press(action) {
+  if (action === 'shift') shift = !shift;
+  else {
+    shift = false;
+    if (action === '=') calculate();
+    else if (action === 'ac') { tokens = []; cursor = 0; done = false; $('out').textContent = '0'; }
+    else if (action === 'del') { done = false; if (cursor > 0) tokens.splice(--cursor, 1); }
+    else if (action === 'left') { done = false; cursor = Math.max(0, cursor - 1); }
+    else if (action === 'right') { done = false; cursor = Math.min(tokens.length, cursor + 1); }
+    else if (action === 'mode') mode = (mode + 1) % 3;
+    else if (action === 'history') {
+      if (history.length) {
+        back = Math.min(history.length, back + 1);
+        tokens = history[history.length - back].slice();
+        cursor = tokens.length; done = false;
+      }
+    }
+    else if (action === 'm+' || action === 'm-' || action === 'sto') {
+      if (!done && !calculate()) return draw();
+      memory = action === 'sto' ? ans : memory + (action === 'm+' ? ans : -ans);
+    }
+    else if (action === 'ran') type(String(Math.floor(Math.random() * 1000) / 1000));
+    else type(action);
+  }
+  draw();
+}
+
+function type(text) {
+  if (done) {
+    // An operator carries on from the last answer.
+    tokens = ['+','-','×','÷','/','^','ˣ√','²','³','⁻¹','!','%','C','P'].includes(text) ? ['Ans'] : [];
+    cursor = tokens.length;
+    done = false;
+  }
+  const parts = WORDS.includes(text) || text.length === 1 ? [text] : text.split('');
+  tokens.splice(cursor, 0, ...parts);
+  cursor += parts.length;
+}
+
+for (const [label, action, shiftLabel, shiftAction, style] of KEYS) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  if (shiftLabel) {
+    const s = document.createElement('small');
+    s.textContent = shiftLabel;
+    b.append(s);
+  }
+  if (style) b.className = style;
+  if (label === '=') b.style.gridColumn = 'span 3';
+  b.onclick = () => press(shift && shiftAction ? shiftAction : action);
+  $('keys').append(b);
+}
+
+// Computer keyboard
+addEventListener('keydown', e => {
+  const map = { Enter: '=', '=': '=', Backspace: 'del', Escape: 'ac', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'history', '*': '×', '/': '÷' };
+  const action = map[e.key] || (/^[0-9.+\-()^!%]$/.test(e.key) ? e.key : null);
+  if (action) { e.preventDefault(); press(action); }
+});
+draw();
+</script>
+</body>
+</html>
